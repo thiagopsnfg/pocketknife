@@ -1,0 +1,126 @@
+{
+  "name": "pocketknife",
+  "displayName": "Pocketknife",
+  "description": "Quality-of-life tools for Realms front-end development. Preview SVG icons (MUI SvgIcon, createSvgIcon, raw SVG) right inside VS Code.",
+  "version": "0.1.0",
+  "publisher": "thiagopsnfg",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/thiagopsnfg/pocketknife.git"
+  },
+  "bugs": {
+    "url": "https://github.com/thiagopsnfg/pocketknife/issues"
+  },
+  "icon": "resources/pocketknife-icon.png",
+  "license": "MIT",
+  "engines": {
+    "vscode": "^1.90.0"
+  },
+  "categories": [
+    "Visualization",
+    "Other"
+  ],
+  "keywords": [
+    "svg",
+    "icon",
+    "preview",
+    "mui",
+    "react"
+  ],
+  "main": "./dist/extension.js",
+  "activationEvents": [
+    "onLanguage:javascript",
+    "onLanguage:javascriptreact",
+    "onLanguage:typescript",
+    "onLanguage:typescriptreact",
+    "onLanguage:xml",
+    "onLanguage:svg"
+  ],
+  "contributes": {
+    "commands": [
+      {
+        "title": "Preview SVG Icons",
+        "category": "Pocketknife",
+        "command": "pocketknife.svgPreview.open",
+        "icon": "$(eye)"
+      }
+    ],
+    "menus": {
+      "editor/title": [
+        {
+          "command": "pocketknife.svgPreview.open",
+          "when": "pocketknife.svgPreview.available",
+          "group": "navigation"
+        }
+      ],
+      "commandPalette": [
+        {
+          "command": "pocketknife.svgPreview.open",
+          "when": "editorIsOpen"
+        }
+      ]
+    },
+    "configuration": {
+      "title": "Pocketknife",
+      "properties": {
+        "pocketknife.svgPreview.iconFolders": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "default": [
+            "**/src/app/assets/icons/**"
+          ],
+          "markdownDescription": "Glob patterns of icon folders. Every file inside them gets the SVG preview button."
+        },
+        "pocketknife.svgPreview.detectMuiUsage": {
+          "type": "boolean",
+          "default": true,
+          "markdownDescription": "Also enable the preview in any file that uses MUI `SvgIcon` or `createSvgIcon`."
+        },
+        "pocketknife.svgPreview.includeMuiIconImports": {
+          "type": "boolean",
+          "default": true,
+          "markdownDescription": "Also preview icons imported from `@mui/icons-material` (resolved from the project's `node_modules`)."
+        },
+        "pocketknife.svgPreview.followActiveEditor": {
+          "type": "boolean",
+          "default": true,
+          "markdownDescription": "Update the open preview when you switch to another file that contains icons."
+        },
+        "pocketknife.svgPreview.defaultSize": {
+          "type": "number",
+          "default": 64,
+          "minimum": 12,
+          "maximum": 256,
+          "markdownDescription": "Initial preview size in pixels."
+        }
+      }
+    }
+  },
+  "scripts": {
+    "prepare": "husky || true",
+    "compile": "tsc -p .",
+    "watch": "tsc -watch -p .",
+    "lint": "biome lint .",
+    "lint-staged": "lint-staged",
+    "format": "biome format --write .",
+    "check": "biome check .",
+    "check:fix": "biome check --write .",
+    "test": "npm run compile && node --test test/*.test.js",
+    "package": "vsce package",
+    "vscode:prepublish": "npm run compile"
+  },
+  "dependencies": {
+    "@babel/parser": "^7.28.0"
+  },
+  "devDependencies": {
+    "@babel/types": "^7.29.18",
+    "@biomejs/biome": "2.5.14",
+    "@types/node": "^20.19.43",
+    "@types/vscode": "^1.90.0",
+    "husky": "^9.1.7",
+    "lint-staged": "^17.4.1",
+    "typescript": "^5.7.2"
+  }
+}
