@@ -1,8 +1,8 @@
 {
   "name": "pocketknife",
   "displayName": "Pocketknife",
-  "description": "Quality-of-life tools for Realms front-end development. Preview SVG icons (MUI SvgIcon, createSvgIcon, raw SVG) right inside VS Code.",
-  "version": "0.0.1",
+  "description": "Quality-of-life tools for Realms front-end development: SVG icon preview and inline i18n translation preview, right inside VS Code.",
+  "version": "0.2.0",
   "publisher": "thiagopsnfg",
   "repository": {
     "type": "git",
@@ -25,7 +25,9 @@
     "icon",
     "preview",
     "mui",
-    "react"
+    "react",
+    "i18n",
+    "translation"
   ],
   "main": "./dist/extension.js",
   "activationEvents": [
@@ -43,6 +45,22 @@
         "category": "Pocketknife",
         "command": "pocketknife.svgPreview.open",
         "icon": "$(eye)"
+      },
+      {
+        "title": "i18n Preview Options",
+        "category": "Pocketknife",
+        "command": "pocketknife.i18n.menu",
+        "icon": "$(globe)"
+      },
+      {
+        "title": "Toggle i18n Inline Preview",
+        "category": "Pocketknife",
+        "command": "pocketknife.i18n.toggleInline"
+      },
+      {
+        "title": "Reload i18n Translations",
+        "category": "Pocketknife",
+        "command": "pocketknife.i18n.reload"
       }
     ],
     "menus": {
@@ -60,43 +78,161 @@
         }
       ]
     },
-    "configuration": {
-      "title": "Pocketknife",
-      "properties": {
-        "pocketknife.svgPreview.iconFolders": {
-          "type": "array",
-          "items": {
-            "type": "string"
+    "configuration": [
+      {
+        "title": "SVG Icon Preview",
+        "properties": {
+          "pocketknife.svgPreview.iconFolders": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "default": [
+              "**/src/app/assets/icons/**"
+            ],
+            "markdownDescription": "Glob patterns of icon folders. Every file inside them gets the SVG preview button."
           },
-          "default": [
-            "**/src/app/assets/icons/**"
-          ],
-          "markdownDescription": "Glob patterns of icon folders. Every file inside them gets the SVG preview button."
-        },
-        "pocketknife.svgPreview.detectMuiUsage": {
-          "type": "boolean",
-          "default": true,
-          "markdownDescription": "Also enable the preview in any file that uses MUI `SvgIcon` or `createSvgIcon`."
-        },
-        "pocketknife.svgPreview.includeMuiIconImports": {
-          "type": "boolean",
-          "default": true,
-          "markdownDescription": "Also preview icons imported from `@mui/icons-material` (resolved from the project's `node_modules`)."
-        },
-        "pocketknife.svgPreview.followActiveEditor": {
-          "type": "boolean",
-          "default": true,
-          "markdownDescription": "Update the open preview when you switch to another file that contains icons."
-        },
-        "pocketknife.svgPreview.defaultSize": {
-          "type": "number",
-          "default": 64,
-          "minimum": 12,
-          "maximum": 256,
-          "markdownDescription": "Initial preview size in pixels."
+          "pocketknife.svgPreview.detectMuiUsage": {
+            "type": "boolean",
+            "default": true,
+            "markdownDescription": "Also enable the preview in any file that uses MUI `SvgIcon` or `createSvgIcon`."
+          },
+          "pocketknife.svgPreview.includeMuiIconImports": {
+            "type": "boolean",
+            "default": true,
+            "markdownDescription": "Also preview icons imported from `@mui/icons-material` (resolved from the project's `node_modules`)."
+          },
+          "pocketknife.svgPreview.followActiveEditor": {
+            "type": "boolean",
+            "default": true,
+            "markdownDescription": "Update the open preview when you switch to another file that contains icons."
+          },
+          "pocketknife.svgPreview.defaultSize": {
+            "type": "number",
+            "default": 64,
+            "minimum": 12,
+            "maximum": 256,
+            "markdownDescription": "Initial preview size in pixels."
+          }
+        }
+      },
+      {
+        "title": "i18n Preview",
+        "properties": {
+          "pocketknife.i18n.enabled": {
+            "type": "boolean",
+            "default": true,
+            "markdownDescription": "Enable the i18n translation preview (inline, hover, go to definition, completion)."
+          },
+          "pocketknife.i18n.inline": {
+            "type": "string",
+            "enum": [
+              "fold",
+              "annotation",
+              "off"
+            ],
+            "enumDescriptions": [
+              "Show the translation instead of the `i18n()` call (IntelliJ style). The code is revealed on the cursor line.",
+              "Show the translation after the `i18n()` call.",
+              "No inline preview (hover only)."
+            ],
+            "default": "fold",
+            "markdownDescription": "How translations are shown inside the editor. Toggle with `Ctrl+K I`."
+          },
+          "pocketknife.i18n.locale": {
+            "type": "string",
+            "default": "pt-BR",
+            "markdownDescription": "Locale used for previews (a file of the i18n folder, e.g. `pt-BR`, `en-US`, `es-ES`)."
+          },
+          "pocketknife.i18n.realm": {
+            "type": "string",
+            "default": "",
+            "markdownDescription": "Realm whose partial overrides are applied (`i18n/partials/<realm>.js`, e.g. `edusp`). Empty for none."
+          },
+          "pocketknife.i18n.maxLength": {
+            "type": "number",
+            "default": 60,
+            "minimum": 8,
+            "markdownDescription": "Maximum length of inline translations (longer ones are truncated; the hover shows the full text)."
+          },
+          "pocketknife.i18n.directories": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "default": [
+              "src/app/i18n"
+            ],
+            "markdownDescription": "i18n folders, relative to a project root. They must contain one file per locale (`pt-BR.jsx`...) exporting an object of translation functions."
+          },
+          "pocketknife.i18n.functions": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "default": [
+              "i18n"
+            ],
+            "markdownDescription": "Translation functions (`i18n(\"key\", options)`, also matched as `props.i18n(...)`)."
+          },
+          "pocketknife.i18n.components": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "default": [
+              "Translate"
+            ],
+            "markdownDescription": "Translation components (`<Translate id=\"key\" {...options} />`)."
+          },
+          "pocketknife.i18n.diagnostics": {
+            "type": "boolean",
+            "default": true,
+            "markdownDescription": "Report translation keys that do not exist and options that render as `[object Object]`."
+          }
         }
       }
-    }
+    ],
+    "keybindings": [
+      {
+        "command": "pocketknife.i18n.toggleInline",
+        "key": "ctrl+k i",
+        "mac": "cmd+k i",
+        "when": "editorTextFocus && editorLangId =~ /^(javascript|typescript)(react)?$/"
+      }
+    ],
+    "colors": [
+      {
+        "id": "pocketknife.i18nTranslationForeground",
+        "description": "Text of translations folded in place of i18n() calls.",
+        "defaults": {
+          "dark": "#C4B5FD",
+          "light": "#6D28D9",
+          "highContrast": "#FFFFFF",
+          "highContrastLight": "#000000"
+        }
+      },
+      {
+        "id": "pocketknife.i18nTranslationBackground",
+        "description": "Background of translations folded in place of i18n() calls.",
+        "defaults": {
+          "dark": "#8B5CF626",
+          "light": "#7C3AED17",
+          "highContrast": "#00000000",
+          "highContrastLight": "#00000000"
+        }
+      },
+      {
+        "id": "pocketknife.i18nAnnotationForeground",
+        "description": "Translation annotations shown after i18n() calls.",
+        "defaults": {
+          "dark": "#A78BFAB3",
+          "light": "#7C3AEDB3",
+          "highContrast": "#FFFFFF",
+          "highContrastLight": "#000000"
+        }
+      }
+    ]
   },
   "scripts": {
     "prepare": "husky || true",

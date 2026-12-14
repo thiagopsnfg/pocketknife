@@ -5,7 +5,8 @@
 <h1 align="center">Pocketknife</h1>
 
 <p align="center">
-  Quality-of-life tools for Realms front-end development (Dashboard &amp; VLE), right inside VS Code.
+  Quality-of-life tools for Realms front-end development (Dashboard &amp; VLE), right inside VS Code:
+  SVG icon preview and inline i18n translations.
 </p>
 
 <p align="center">
@@ -23,6 +24,12 @@
   - [Supported icon styles](#supported-icon-styles)
   - [The preview panel](#the-preview-panel)
   - [How it works (and why it is safe)](#how-it-works-and-why-it-is-safe)
+- [i18n translation preview](#i18n-translation-preview)
+  - [Inline preview](#inline-preview)
+  - [Parameters](#parameters)
+  - [Hover, go to definition and completion](#hover-go-to-definition-and-completion)
+  - [Diagnostics](#diagnostics)
+  - [How translations are evaluated](#how-translations-are-evaluated)
 - [Settings](#settings)
 - [Commands](#commands)
 - [Development](#development)
@@ -86,6 +93,82 @@ executed with Node.js or a browser:
 - icons are displayed as images (`<img src="data:image/svg+xml…">`) inside a webview with a strict
   Content Security Policy, and `<script>` tags / `on*` handlers are stripped.
 
+## i18n translation preview
+
+Read the text, not the key. Like IntelliJ / Android Studio do with `@string/...` resources,
+`i18n()` calls are displayed as the text they produce:
+
+```jsx
+// What is in the file
+const title = useMemo(() => i18n("exam", {pluralize: true, capitalize: true}), [locale]);
+const label = i18n("entity.add", {capitalize: true, entity: i18n("group")});
+
+// What you see in the editor
+const title = useMemo(() => "Provas", [locale]);
+const label = "Adicionar grupo";
+```
+
+It works in any project with an i18n folder (by default `src/app/i18n`, configurable) containing
+one file per locale (`pt-BR.jsx`, `en-US.jsx`, `es-ES.jsx`…) that exports an object of
+translation functions — the setup used by the Dashboard and the VLE.
+
+### Inline preview
+
+Three modes, switched from the status bar (the `pt-BR` item), the command palette or
+<kbd>Ctrl+K I</kbd>:
+
+| Mode         | Behavior                                                                                                  |
+| ------------ | --------------------------------------------------------------------------------------------------------- |
+| `fold`       | Default. The whole call is shown as its translation. On the cursor line the code is revealed, with the translation next to it. |
+| `annotation` | The code stays visible and the translation is shown after the call.                                       |
+| `off`        | Nothing inline; hover only.                                                                               |
+
+Multi-line calls are annotated at the end of the line holding the key. Calls nested in another
+call (`entity: i18n("group")`) are part of the outer text. Missing keys are never folded, so they
+stand out.
+
+The status bar menu also selects the **preview locale** and the **realm** whose partials
+(`i18n/partials/edusp.js`…) override translations. Editing a translation file — even before
+saving — updates every preview.
+
+### Parameters
+
+Translations are real functions, so they are evaluated with the options of each call:
+
+- literals (`capitalize: true`, `male: false`, `type: "multi"`) are passed as-is;
+- nested translations (`entity: i18n("lesson")`) and file-level constants
+  (`const entity = i18n("room")`) are resolved;
+- runtime values (props, state…) become placeholders: `"Nenhuma {entity}"`,
+  `"Questões do tipo {type}"`, `"Mínimo {options.width}x{options.height}"`;
+- dynamic flags with a default (`male = false`) use the default, and the hover says so.
+
+### Hover, go to definition and completion
+
+- **Hover** any call to see the translation in every locale, with links to each definition, the
+  evaluated options, the accepted params (`{entity = "", capitalize = false, male = false}`),
+  placeholders and realm overrides. Markup (`<strong>`, `<br/>`) and JSX translations are rendered.
+  Dynamic keys (`` i18n(`task.${type}.title`) ``) list the keys that match.
+- <kbd>Ctrl</kbd>+click a key to open its translation in the preview locale.
+- Typing `i18n("` or `<Translate id="` completes keys, previewing each one.
+
+### Diagnostics
+
+- **Missing keys** — keys that do not exist render as an empty string in the app. (When this was
+  written, the Dashboard had 127 of them.)
+- **Missing locales** — keys defined in some locales only.
+- **`[object Object]`** — an object passed to a translation whose param is positional
+  (`"entity.create.error": (entity = "") => …` called with `{entity: …}`) renders
+  `"Erro ao criar [object Object]"`.
+
+Disable with `pocketknife.i18n.diagnostics`.
+
+### How translations are evaluated
+
+Translation files are evaluated by the same sandboxed interpreter used by the icon preview: imports
+are resolved through `jsconfig.json` / `tsconfig.json` paths (`@/i18n/commons`, `@/utils`…),
+helpers such as `transform()` and `String.prototype.capitalize` work, and nothing from the project
+is ever executed. Evaluation is lazy and cached; previews of a large page take a few milliseconds.
+
 ## Settings
 
 | Setting                                      | Default                           | Description                                                        |
@@ -95,12 +178,24 @@ executed with Node.js or a browser:
 | `pocketknife.svgPreview.includeMuiIconImports` | `true`                          | Also preview icons imported from `@mui/icons-material`.            |
 | `pocketknife.svgPreview.followActiveEditor`  | `true`                            | Update the open preview when you switch files.                     |
 | `pocketknife.svgPreview.defaultSize`         | `64`                              | Initial preview size in pixels.                                    |
+| `pocketknife.i18n.enabled`                   | `true`                            | Enable the i18n preview.                                           |
+| `pocketknife.i18n.inline`                    | `"fold"`                          | `fold`, `annotation` or `off`.                                     |
+| `pocketknife.i18n.locale`                    | `"pt-BR"`                         | Preview locale.                                                    |
+| `pocketknife.i18n.realm`                     | `""`                              | Realm partial applied to previews (e.g. `edusp`).                  |
+| `pocketknife.i18n.maxLength`                 | `60`                              | Maximum length of inline translations.                             |
+| `pocketknife.i18n.directories`               | `["src/app/i18n"]`                | i18n folders, relative to a project root.                          |
+| `pocketknife.i18n.functions`                 | `["i18n"]`                        | Translation functions.                                             |
+| `pocketknife.i18n.components`                | `["Translate"]`                   | Translation components (`<Translate id="key" />`).                 |
+| `pocketknife.i18n.diagnostics`               | `true`                            | Report missing keys and `[object Object]` params.                  |
 
 ## Commands
 
 | Command                          | Description                                    |
 | -------------------------------- | ---------------------------------------------- |
 | `Pocketknife: Preview SVG Icons` | Open the icon preview for the active file.     |
+| `Pocketknife: i18n Preview Options` | Locale, realm and inline mode (also in the status bar). |
+| `Pocketknife: Toggle i18n Inline Preview` | Cycle `fold` → `annotation` → `off` (<kbd>Ctrl+K I</kbd>). |
+| `Pocketknife: Reload i18n Translations` | Re-evaluate translation files.            |
 
 ## Development
 

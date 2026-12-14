@@ -1,4 +1,4 @@
-import {UNKNOWN, Builtin} from "./values";
+import {UNKNOWN, Builtin} from "../engine/values";
 
 interface Color {
     type: "rgb" | "hsl";

@@ -8,6 +8,7 @@ import {
     FRAGMENT,
     SVG_ICON,
     ElementValue,
+    Placeholder,
     isPrimitive,
     StyledFactory,
     IconComponent,
@@ -68,6 +69,8 @@ export class Interpreter {
     assumptions = 0;
 
     readonly globals: Scope;
+    /** Methods added with `String.prototype.name = function () {...}` (e.g. `capitalize`). */
+    private readonly stringExtensions = new Map<string, Closure>();
 
     constructor() {
         this.globals = new Scope();
@@ -79,6 +82,19 @@ export class Interpreter {
         this.depth = 0;
         this.unresolved = 0;
         this.assumptions = 0;
+    }
+
+    /** Runs `fn` with a fresh step budget, restoring the caller's budget afterwards. */
+    isolated<T>(fn: () => T): T {
+        const {steps, depth} = this;
+        this.steps = 0;
+        this.depth = 0;
+        try {
+            return fn();
+        } finally {
+            this.steps = steps;
+            this.depth = depth;
+        }
     }
 
     // ----------------------------------------------------------------- expressions
@@ -106,7 +122,7 @@ export class Interpreter {
             case "Identifier":
                 return this.lookup(node.name, scope);
             case "ThisExpression":
-                return UNKNOWN;
+                return scope.has("this") ? scope.lookup("this") : UNKNOWN;
             case "ParenthesizedExpression":
             case "TSAsExpression":
             case "TSSatisfiesExpression":
@@ -186,9 +202,11 @@ export class Interpreter {
         for (let index = 0; index < node.quasis.length; index++) {
             out += node.quasis[index].value.cooked ?? node.quasis[index].value.raw;
             if (index < node.expressions.length) {
-                const value = this.evaluate(node.expressions[index], scope);
-                if (!isPrimitive(value)) return UNKNOWN;
-                out += String(value);
+                const value = this.stringify(
+                    this.evaluate(node.expressions[index], scope),
+                );
+                if (value === UNKNOWN) return UNKNOWN;
+                out += value;
             }
         }
         return out;
@@ -250,6 +268,14 @@ export class Interpreter {
     ): unknown {
         const object = this.evaluate(node.object, scope);
         if ((object === null || object === undefined) && node.optional) return undefined;
+        if (node.computed && (isPlainObject(object) || Array.isArray(object))) {
+            const computed = this.evaluate(node.property, scope);
+            // `{single: "…", multi: "…"}[type]` with a runtime `type` previews as `{type}`.
+            if (computed instanceof Placeholder) return computed;
+            if (typeof computed !== "string" && typeof computed !== "number")
+                return UNKNOWN;
+            return this.getProperty(object, String(computed));
+        }
         const key = this.propertyKey(node.property, node.computed, scope);
         if (key === undefined) return UNKNOWN;
         return this.getProperty(object, key);
@@ -258,10 +284,21 @@ export class Interpreter {
     getProperty(object: unknown, key: string): unknown {
         if (object === UNKNOWN || object === null || object === undefined) return UNKNOWN;
         if (FORBIDDEN_KEYS.has(key)) return UNKNOWN;
+        if (object instanceof Placeholder) {
+            // String methods keep the placeholder (`entity.toLowerCase()` -> `{entity}`).
+            if (STRING_METHODS.has(key)) return new Builtin(key, () => object);
+            return key === "length" ? UNKNOWN : new Placeholder(`${object.name}.${key}`);
+        }
         if (typeof object === "string") {
             if (key === "length") return object.length;
             if (/^\d+$/.test(key)) return object[Number(key)];
             if (STRING_METHODS.has(key)) return this.stringMethod(object, key);
+            const extension = this.stringExtensions.get(key);
+            if (extension) {
+                return new Builtin(key, (args) =>
+                    this.callClosure(extension, args, object),
+                );
+            }
             return UNKNOWN;
         }
         if (typeof object === "number") {
@@ -283,8 +320,9 @@ export class Interpreter {
             return UNKNOWN;
         }
         if (Array.isArray(object)) return this.arrayMember(object, key);
-        if (object instanceof Builtin)
-            return Object.hasOwn(object.statics, key) ? object.statics[key] : UNKNOWN;
+        if (object instanceof Builtin) {
+            return Object.hasOwn(object.statics, key) ? object.statics[key] : undefined;
+        }
         if (object instanceof DomNode) return this.domMember(object, key);
         if (object instanceof ElementValue) {
             if (key === "props") return {...object.props, children: object.children};
@@ -447,6 +485,19 @@ export class Interpreter {
             return left === UNKNOWN || right === UNKNOWN ? UNKNOWN : left === right;
         if (node.operator === "!==")
             return left === UNKNOWN || right === UNKNOWN ? UNKNOWN : left !== right;
+        if (
+            node.operator === "+" &&
+            (typeof left === "string" ||
+                typeof right === "string" ||
+                left instanceof Placeholder ||
+                right instanceof Placeholder)
+        ) {
+            const a = this.stringify(left);
+            const b = this.stringify(right);
+            return a === UNKNOWN || b === UNKNOWN
+                ? UNKNOWN
+                : `${a as string}${b as string}`;
+        }
         if (!isPrimitive(left) || !isPrimitive(right)) return UNKNOWN;
         const a = left as never;
         const b = right as never;
@@ -494,10 +545,28 @@ export class Interpreter {
         }
     }
 
+    /** `String(value)` as JavaScript would do it, or UNKNOWN. */
+    stringify(value: unknown): unknown {
+        if (value === UNKNOWN) return UNKNOWN;
+        if (value instanceof Placeholder) return value.toString();
+        if (isPrimitive(value)) return String(value);
+        if (value instanceof RegExp) return String(value);
+        if (Array.isArray(value)) {
+            const items = value.map((item) =>
+                item === null || item === undefined ? "" : this.stringify(item),
+            );
+            return items.includes(UNKNOWN) ? UNKNOWN : items.join(",");
+        }
+        if (isPlainObject(value) || value instanceof ElementValue)
+            return "[object Object]";
+        return UNKNOWN;
+    }
+
     private evalUnary(node: t.UnaryExpression, scope: Scope): unknown {
         if (node.operator === "typeof") {
             const value = this.evaluate(node.argument, scope);
             if (value === UNKNOWN) return UNKNOWN;
+            if (value instanceof Placeholder) return "string";
             if (value instanceof Closure || value instanceof Builtin) return "function";
             return typeof value;
         }
@@ -557,6 +626,13 @@ export class Interpreter {
             return;
         }
         if (target.type === "MemberExpression") {
+            if (this.isStringPrototype(target.object, scope)) {
+                const name = this.propertyKey(target.property, target.computed, scope);
+                if (name !== undefined && value instanceof Closure) {
+                    this.stringExtensions.set(name, value);
+                }
+                return;
+            }
             const object = this.evaluate(target.object, scope);
             const key = this.propertyKey(target.property, target.computed, scope);
             if (key === undefined || FORBIDDEN_KEYS.has(key)) return;
@@ -580,6 +656,18 @@ export class Interpreter {
         if (target.type === "ObjectPattern" || target.type === "ArrayPattern") {
             this.bindPattern(target, value, scope, "assign");
         }
+    }
+
+    private isStringPrototype(node: t.Node, scope: Scope): boolean {
+        return (
+            node.type === "MemberExpression" &&
+            !node.computed &&
+            node.property.type === "Identifier" &&
+            node.property.name === "prototype" &&
+            node.object.type === "Identifier" &&
+            node.object.name === "String" &&
+            this.lookup("String", scope) === this.globals.lookup("String")
+        );
     }
 
     private evalUpdate(node: t.UpdateExpression, scope: Scope): unknown {
@@ -632,19 +720,26 @@ export class Interpreter {
     callValue(callee: unknown, args: unknown[], thisArg?: unknown): unknown {
         this.tick();
         if (callee instanceof Builtin) return callee.fn(args, thisArg);
-        if (callee instanceof Closure) return this.callClosure(callee, args);
+        if (callee instanceof Placeholder) {
+            // Methods of runtime values (`type.capitalize()`) keep the value's placeholder.
+            const dot = callee.name.lastIndexOf(".");
+            return dot > 0 ? new Placeholder(callee.name.slice(0, dot)) : UNKNOWN;
+        }
+        if (callee instanceof Closure) return this.callClosure(callee, args, thisArg);
         if (callee instanceof StyledFactory) return callee.component;
         if (callee instanceof IconComponent) return this.renderComponent(callee, args[0]);
         return UNKNOWN;
     }
 
-    callClosure(closure: Closure, args: unknown[]): unknown {
+    callClosure(closure: Closure, args: unknown[], thisArg?: unknown): unknown {
         if (this.depth >= MAX_DEPTH) return UNKNOWN;
         this.depth++;
         try {
             const scope = new Scope(closure.scope);
-            if (closure.node.type !== "ArrowFunctionExpression")
+            if (closure.node.type !== "ArrowFunctionExpression") {
                 scope.declare("arguments", args);
+                scope.declare("this", thisArg === undefined ? UNKNOWN : thisArg);
+            }
             if (closure.node.type === "FunctionExpression" && closure.node.id) {
                 scope.declare(closure.node.id.name, closure);
             }
@@ -1105,12 +1200,7 @@ export class Interpreter {
                       ? UNKNOWN
                       : false,
             );
-        g.declare(
-            "String",
-            new Builtin("String", ([value]) =>
-                isPrimitive(value) ? String(value) : UNKNOWN,
-            ),
-        );
+        g.declare("String", new Builtin("String", ([value]) => this.stringify(value)));
         g.declare(
             "Number",
             new Builtin(

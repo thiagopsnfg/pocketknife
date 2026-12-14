@@ -1,0 +1,9 @@
+{
+    // Same alias setup as the Realms front-ends.
+    "compilerOptions": {
+        "baseUrl": ".",
+        "paths": {
+            "@/*": ["./src/app/*"],
+        },
+    },
+}

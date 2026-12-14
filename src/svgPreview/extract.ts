@@ -1,8 +1,8 @@
 import * as path from "node:path";
 import {parse, type ParserPlugin} from "@babel/parser";
 import type * as t from "@babel/types";
-import {Scope} from "./scope";
-import {Interpreter, BudgetExceeded, unwrapExport} from "./interpreter";
+import {Scope} from "../engine/scope";
+import {Interpreter, BudgetExceeded, unwrapExport} from "../engine/interpreter";
 import {muiColorHelpers} from "./colors";
 import {renderSvg, sanitizeSvgFile} from "./serialize";
 import {
@@ -14,7 +14,7 @@ import {
     IconComponent,
     StyledFactory,
     type FunctionNode,
-} from "./values";
+} from "../engine/values";
 
 export type IconKind = "createSvgIcon" | "SvgIcon" | "svg" | "dom" | "mui" | "file";
 

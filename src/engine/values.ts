@@ -64,6 +64,15 @@ export class IconComponent {
     ) {}
 }
 
+/** Stand-in for a value only known at runtime (a prop, state...). Renders as `{name}`. */
+export class Placeholder {
+    constructor(public name: string) {}
+
+    toString(): string {
+        return `{${this.name}}`;
+    }
+}
+
 /** Result of `styled(Component)` — calling it (or tagging a template) returns the component. */
 export class StyledFactory {
     constructor(public component: unknown) {}
