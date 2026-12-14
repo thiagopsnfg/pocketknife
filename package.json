@@ -2,7 +2,7 @@
   "name": "pocketknife",
   "displayName": "Pocketknife",
   "description": "Quality-of-life tools for Realms front-end development. Preview SVG icons (MUI SvgIcon, createSvgIcon, raw SVG) right inside VS Code.",
-  "version": "0.1.0",
+  "version": "0.0.1",
   "publisher": "thiagopsnfg",
   "repository": {
     "type": "git",
