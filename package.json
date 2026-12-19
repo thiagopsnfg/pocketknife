@@ -2,7 +2,7 @@
   "name": "pocketknife",
   "displayName": "Pocketknife",
   "description": "Quality-of-life tools for Realms front-end development: SVG icon preview and inline i18n translation preview, right inside VS Code.",
-  "version": "0.3.0",
+  "version": "0.4.0",
   "publisher": "thiagopsnfg",
   "repository": {
     "type": "git",
