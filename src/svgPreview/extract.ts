@@ -2,8 +2,9 @@ import * as path from "node:path";
 import {parse, type ParserPlugin} from "@babel/parser";
 import type * as t from "@babel/types";
 import {Scope} from "../engine/scope";
+import {ModuleLoader, type ModuleHost} from "../engine/modules";
+import {muiColorHelpers, muiDefaultTheme} from "./colors";
 import {Interpreter, BudgetExceeded, unwrapExport} from "../engine/interpreter";
-import {muiColorHelpers} from "./colors";
 import {renderSvg, sanitizeSvgFile} from "./serialize";
 import {
     UNKNOWN,
@@ -51,11 +52,18 @@ export interface ExtractOptions {
     includeMuiImports?: boolean;
     /** Returns the source code of an `@mui/icons-material` icon module, if installed. */
     resolveMuiIcon?: (iconName: string) => string | undefined;
+    /**
+     * Reads and resolves project modules, so local imports (relative paths and `jsconfig` aliases,
+     * e.g. a `useThemeColor` hook) are evaluated instead of being treated as unknown.
+     */
+    moduleHost?: ModuleHost;
 }
 
 export interface ExtractResult {
     icons: ExtractedIcon[];
     error?: string;
+    /** Project files read to evaluate the icons (the preview depends on them). */
+    dependencies?: string[];
 }
 
 const MUI_ICONS_SOURCE = /^@mui\/icons-material(?:\/esm)?(?:\/([A-Z][A-Za-z0-9]*))?$/;
@@ -138,7 +146,10 @@ class FileExtractor {
     private readonly parents = new WeakMap<t.Node, t.Node>();
     private readonly interpreter = new Interpreter();
     private readonly moduleScope: Scope;
+    private readonly loader?: ModuleLoader;
     private readonly svgIconNames = new Set<string>(["SvgIcon"]);
+    /** Locals imported from project files (loaded lazily, on first use). */
+    private readonly projectImports = new Set<string>();
     private readonly muiImports: Array<{
         local: string;
         icon: string;
@@ -156,6 +167,7 @@ class FileExtractor {
         ([component]) => new StyledFactory(component),
     );
     private readonly colorHelpers = muiColorHelpers();
+    private readonly useTheme = new Builtin("useTheme", () => muiDefaultTheme());
     private readonly muiCache = new Map<string, IconComponent | undefined>();
 
     constructor(
@@ -163,6 +175,13 @@ class FileExtractor {
         private readonly options: ExtractOptions,
     ) {
         this.moduleScope = new Scope(this.interpreter.globals);
+        if (options.moduleHost) {
+            this.loader = new ModuleLoader(
+                this.interpreter,
+                options.moduleHost,
+                (source, imported) => this.packageBinding(source, imported),
+            );
+        }
         this.indexParents(ast, undefined);
     }
 
@@ -195,7 +214,8 @@ class FileExtractor {
         }
         entries.sort((a, b) => a.start - b.start);
         for (const entry of entries) icons.push(entry.build());
-        return {icons};
+        const dependencies = this.loader?.loadedFiles();
+        return dependencies?.length ? {icons, dependencies} : {icons};
     }
 
     // ------------------------------------------------------------------- AST utils
@@ -230,7 +250,7 @@ class FileExtractor {
         this.moduleScope.declare(
             "require",
             new Builtin("require", ([source]) =>
-                typeof source === "string" ? this.moduleNamespace(source) : UNKNOWN,
+                typeof source === "string" ? this.importBinding(source, "*") : UNKNOWN,
             ),
         );
         this.moduleScope.declare("exports", {});
@@ -316,13 +336,45 @@ class FileExtractor {
                     continue;
                 }
             }
-            const value = this.importBinding(source, imported);
-            if (value === SVG_ICON) this.svgIconNames.add(local);
-            this.moduleScope.declare(local, value);
+            const value = this.packageBinding(source, imported);
+            if (value !== undefined) {
+                if (value === SVG_ICON) this.svgIconNames.add(local);
+                this.moduleScope.declare(local, value);
+            } else if (this.loader) {
+                const loader = this.loader;
+                this.projectImports.add(local);
+                this.moduleScope.declareLazy(local, () =>
+                    loader.importBinding(source, imported, this.options.fileName),
+                );
+            } else {
+                this.moduleScope.declare(local, UNKNOWN);
+            }
         }
     }
 
     private importBinding(source: string, imported: string): unknown {
+        const value = this.packageBinding(source, imported);
+        if (value !== undefined) return value;
+        return (
+            this.loader?.importBinding(source, imported, this.options.fileName) ?? UNKNOWN
+        );
+    }
+
+    /** Whether `source` is a package the evaluator emulates instead of reading its files. */
+    private isEmulatedPackage(source: string): boolean {
+        return (
+            REACT_SOURCE.test(source) ||
+            STYLED_SOURCE.test(source) ||
+            CREATE_SVG_ICON_SOURCE.test(source) ||
+            source.startsWith("@mui/") ||
+            source.startsWith("@emotion/") ||
+            source.endsWith("interopRequireDefault")
+        );
+    }
+
+    /** Binding of an emulated package (react, MUI...), or `undefined` for project modules. */
+    private packageBinding(source: string, imported: string): unknown {
+        if (!this.isEmulatedPackage(source)) return undefined;
         if (imported === "*") return this.moduleNamespace(source);
         if (SVG_ICON_SOURCE.test(source))
             return imported === "default" ? SVG_ICON : UNKNOWN;
@@ -350,6 +402,8 @@ class FileExtractor {
         ) {
             return this.colorHelpers[imported];
         }
+        if (MUI_STYLES_SOURCE.test(source) && imported === "useTheme")
+            return this.useTheme;
         return UNKNOWN;
     }
 
@@ -364,7 +418,7 @@ class FileExtractor {
             return {default: interop, __esModule: true};
         }
         const namespace: Record<string, unknown> = {__esModule: true};
-        namespace.default = this.importBinding(source, "default");
+        namespace.default = this.packageBinding(source, "default");
         for (const name of [
             "SvgIcon",
             "createSvgIcon",
@@ -372,8 +426,9 @@ class FileExtractor {
             "alpha",
             "darken",
             "lighten",
+            "useTheme",
         ]) {
-            const value = this.importBinding(source, name);
+            const value = this.packageBinding(source, name);
             if (value !== UNKNOWN) namespace[name] = value;
         }
         return namespace;
@@ -460,6 +515,8 @@ class FileExtractor {
             callee = callee.expressions[callee.expressions.length - 1];
         if (callee.type === "Identifier") {
             if (/createSvgIcon/i.test(callee.name)) return true;
+            // Looking up a project import would load its module just to compare it.
+            if (this.projectImports.has(callee.name)) return false;
             return this.moduleScope.lookup(callee.name) === this.createSvgIcon;
         }
         if (callee.type === "MemberExpression") {
@@ -745,11 +802,14 @@ function collectControls(fn: FunctionNode): IconControl[] {
     const addFromPattern = (pattern: t.ObjectPattern) => {
         for (const property of pattern.properties) {
             if (property.type !== "ObjectProperty" || property.computed) continue;
-            if (
-                property.key.type !== "Identifier" ||
-                property.value.type !== "AssignmentPattern"
-            )
+            if (property.key.type !== "Identifier") continue;
+            // `color` without a default is still worth a control: icons often derive their
+            // colors from it (e.g. a `useThemeColor(color)` hook).
+            if (property.key.name === "color" && property.value.type === "Identifier") {
+                controls.push({name: "color", type: "color", defaultValue: ""});
                 continue;
+            }
+            if (property.value.type !== "AssignmentPattern") continue;
             const defaultValue = literalValue(property.value.right);
             if (defaultValue === undefined) continue;
             controls.push({

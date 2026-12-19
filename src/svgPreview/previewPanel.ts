@@ -1,14 +1,27 @@
+import * as fs from "node:fs";
 import * as path from "node:path";
 import * as vscode from "vscode";
+import {usesMuiSvgIcon} from "./detect";
 import type {MuiIconResolver} from "./muiResolver";
-import {extractIcons, type ExtractedIcon} from "./extract";
+import type {ModuleHost} from "../engine/modules";
+import {extractIcons, type ExtractedIcon, type ExtractResult} from "./extract";
 
 const VIEW_TYPE = "pocketknife.svgPreview";
 const UPDATE_DELAY = 250;
+/** Folder view: files scanned at most, so a huge folder cannot freeze the extension host. */
+const MAX_FOLDER_FILES = 500;
+const ICON_FILE = /\.(?:[cm]?jsx?|tsx?|svg)$/i;
+const TEST_FILE = /\.(?:spec|test|stories)\.[^.]+$/i;
+const SKIPPED_DIRS = new Set(["node_modules", "dist", "build", "coverage"]);
+/** Cheap pre-check before parsing a file of the folder view. */
+const MAY_HAVE_ICONS = /<svg\b|["']svg["']/;
+
+export type PreviewScope = "file" | "folder";
 
 type WebviewMessage =
     | {type: "ready"}
-    | {type: "reveal"; line: number; column: number}
+    | {type: "reveal"; line: number; column: number; file?: string}
+    | {type: "setScope"; scope: PreviewScope}
     | {type: "setProp"; id: string; name: string; value: unknown}
     | {type: "resetProps"; id: string}
     | {type: "copy"; text: string; label: string};
@@ -19,69 +32,104 @@ export interface PreviewSettings {
     defaultSize: number;
 }
 
+export interface PreviewServices {
+    muiResolver: MuiIconResolver;
+    moduleHost: ModuleHost;
+    settings: () => PreviewSettings;
+}
+
+export interface PreviewTarget {
+    document?: vscode.TextDocument;
+    /** Folder of the folder view (defaults to the document's folder). */
+    folder?: string;
+    scope: PreviewScope;
+}
+
+/** Icon sent to the webview; the folder view adds the file it comes from. */
+type PanelIcon = ExtractedIcon & {file?: string; filePath?: string};
+
+interface FolderEntry {
+    text: string;
+    result: ExtractResult;
+}
+
 export class SvgPreviewPanel implements vscode.Disposable {
     private static current: SvgPreviewPanel | undefined;
 
     private document: vscode.TextDocument | undefined;
+    private scope: PreviewScope = "file";
+    private folder: string | undefined;
     private readonly overrides = new Map<
         string,
         Record<string, Record<string, unknown>>
     >();
     private readonly lastIcons = new Map<string, ExtractedIcon[]>();
+    /** Project files the file view depends on (e.g. a `useThemeColor` hook). */
+    private dependencies = new Set<string>();
+    /** Folder view: last extraction of each file, reused while its text is unchanged. */
+    private readonly folderCache = new Map<string, FolderEntry>();
+    private folderWatcher: vscode.FileSystemWatcher | undefined;
     private readonly disposables: vscode.Disposable[] = [];
     private timer: NodeJS.Timeout | undefined;
+    private generation = 0;
     private ready = false;
 
     static show(
         context: vscode.ExtensionContext,
-        document: vscode.TextDocument,
-        resolver: MuiIconResolver,
-        settings: () => PreviewSettings,
+        target: PreviewTarget,
+        services: PreviewServices,
     ): void {
-        if (SvgPreviewPanel.current) {
-            SvgPreviewPanel.current.panel.reveal(vscode.ViewColumn.Beside, true);
-            SvgPreviewPanel.current.setDocument(document);
-            return;
+        let current = SvgPreviewPanel.current;
+        if (current) {
+            current.panel.reveal(vscode.ViewColumn.Beside, true);
+        } else {
+            const panel = vscode.window.createWebviewPanel(
+                VIEW_TYPE,
+                "Icon Preview",
+                {viewColumn: vscode.ViewColumn.Beside, preserveFocus: true},
+                {
+                    enableScripts: true,
+                    retainContextWhenHidden: true,
+                    localResourceRoots: [
+                        vscode.Uri.joinPath(context.extensionUri, "resources", "media"),
+                    ],
+                },
+            );
+            current = new SvgPreviewPanel(panel, context, services);
+            SvgPreviewPanel.current = current;
         }
-        const panel = vscode.window.createWebviewPanel(
-            VIEW_TYPE,
-            "Icon Preview",
-            {viewColumn: vscode.ViewColumn.Beside, preserveFocus: true},
-            {
-                enableScripts: true,
-                retainContextWhenHidden: true,
-                localResourceRoots: [
-                    vscode.Uri.joinPath(context.extensionUri, "resources", "media"),
-                ],
-            },
-        );
-        SvgPreviewPanel.current = new SvgPreviewPanel(panel, context, resolver, settings);
-        SvgPreviewPanel.current.setDocument(document);
+        current.setTarget(target);
     }
 
     /** Called when the active editor changes; follows it when it has previewable icons. */
     static follow(document: vscode.TextDocument): void {
         const current = SvgPreviewPanel.current;
-        if (!current?.settings().followActiveEditor) return;
+        if (!current?.services.settings().followActiveEditor) return;
         if (current.document?.uri.toString() === document.uri.toString()) return;
-        current.setDocument(document);
+        if (current.scope === "folder" && current.isInFolder(document.uri.fsPath)) {
+            // Same folder: the view does not change, but "File" must show this document.
+            current.document = document;
+            return;
+        }
+        current.setTarget({document, scope: current.scope});
     }
 
     static documentChanged(document: vscode.TextDocument): void {
-        const current = SvgPreviewPanel.current;
-        if (current?.document?.uri.toString() === document.uri.toString())
-            current.scheduleUpdate();
+        if (document.uri.scheme !== "file") return;
+        SvgPreviewPanel.current?.fileChanged(document.uri.fsPath);
     }
 
     static refresh(): void {
-        SvgPreviewPanel.current?.scheduleUpdate();
+        const current = SvgPreviewPanel.current;
+        if (!current) return;
+        current.folderCache.clear();
+        current.scheduleUpdate();
     }
 
     private constructor(
         private readonly panel: vscode.WebviewPanel,
         context: vscode.ExtensionContext,
-        private readonly resolver: MuiIconResolver,
-        private readonly settings: () => PreviewSettings,
+        private readonly services: PreviewServices,
     ) {
         panel.iconPath = vscode.Uri.joinPath(
             context.extensionUri,
@@ -106,11 +154,73 @@ export class SvgPreviewPanel implements vscode.Disposable {
         );
     }
 
-    private setDocument(document: vscode.TextDocument): void {
-        this.document = document;
-        this.panel.title = `Icons · ${path.basename(document.fileName)}`;
+    // -------------------------------------------------------------------- target
+
+    private setTarget(target: PreviewTarget): void {
+        if (target.document) this.document = target.document;
+        this.scope = target.scope;
+        if (this.scope === "folder") {
+            const documentFile = this.document?.uri.fsPath;
+            const folder =
+                target.folder ??
+                (documentFile && !this.isInFolder(documentFile)
+                    ? path.dirname(documentFile)
+                    : this.folder);
+            this.setFolder(folder);
+        }
+        this.updateTitle();
         this.update();
     }
+
+    private setFolder(folder: string | undefined): void {
+        if (folder === this.folder) return;
+        this.folder = folder;
+        this.folderCache.clear();
+        this.folderWatcher?.dispose();
+        this.folderWatcher = undefined;
+        if (!folder) return;
+        // Catches changes made outside the editor (git checkout, new files...).
+        const watcher = vscode.workspace.createFileSystemWatcher(
+            new vscode.RelativePattern(vscode.Uri.file(folder), "**/*"),
+        );
+        const changed = (uri: vscode.Uri) => this.fileChanged(uri.fsPath);
+        watcher.onDidCreate(changed);
+        watcher.onDidChange(changed);
+        watcher.onDidDelete(changed);
+        this.folderWatcher = watcher;
+    }
+
+    private isInFolder(file: string): boolean {
+        if (!this.folder) return false;
+        const relative = path.relative(this.folder, file);
+        return !!relative && !relative.startsWith("..") && !path.isAbsolute(relative);
+    }
+
+    private updateTitle(): void {
+        if (this.scope === "folder" && this.folder) {
+            this.panel.title = `Icons · ${path.basename(this.folder)}/`;
+        } else if (this.document) {
+            this.panel.title = `Icons · ${path.basename(this.document.fileName)}`;
+        }
+    }
+
+    private fileChanged(file: string): void {
+        if (this.scope === "file") {
+            if (this.document?.uri.fsPath === file || this.dependencies.has(file))
+                this.scheduleUpdate();
+            return;
+        }
+        let affected = this.isInFolder(file);
+        for (const [cached, entry] of this.folderCache) {
+            if (entry.result.dependencies?.includes(file)) {
+                this.folderCache.delete(cached);
+                affected = true;
+            }
+        }
+        if (affected) this.scheduleUpdate();
+    }
+
+    // -------------------------------------------------------------------- render
 
     private scheduleUpdate(): void {
         if (this.timer) clearTimeout(this.timer);
@@ -120,16 +230,50 @@ export class SvgPreviewPanel implements vscode.Disposable {
     private update(): void {
         if (this.timer) clearTimeout(this.timer);
         this.timer = undefined;
-        const document = this.document;
-        if (!document || !this.ready) return;
-        const key = document.uri.toString();
-        const settings = this.settings();
-        const result = extractIcons(document.getText(), {
-            fileName: document.fileName,
-            overrides: this.overrides.get(key),
-            includeMuiImports: settings.includeMuiImports,
-            resolveMuiIcon: (icon) => this.resolver.resolve(document.fileName, icon),
+        if (!this.ready) return;
+        const generation = ++this.generation;
+        const render =
+            this.scope === "folder" && this.folder
+                ? this.renderFolder(this.folder)
+                : Promise.resolve(this.renderFile());
+        void render.then((message) => {
+            // A newer update started while the folder was being scanned.
+            if (generation === this.generation)
+                void this.panel.webview.postMessage(message);
         });
+    }
+
+    private extract(code: string, fileName: string, overrides?: ExtractOverrides) {
+        const settings = this.services.settings();
+        return extractIcons(code, {
+            fileName,
+            overrides,
+            includeMuiImports: settings.includeMuiImports,
+            resolveMuiIcon: (icon) => this.services.muiResolver.resolve(fileName, icon),
+            moduleHost: this.services.moduleHost,
+        });
+    }
+
+    private renderFile(): Record<string, unknown> {
+        const document = this.document;
+        if (!document) {
+            return {
+                type: "render",
+                scope: "file",
+                fileName: "Icon Preview",
+                relativePath: "",
+                icons: [],
+                emptyMessage: "Open a file with SVG icons to preview it.",
+                overrides: {},
+            };
+        }
+        const key = document.uri.toString();
+        const result = this.extract(
+            document.getText(),
+            document.fileName,
+            this.overrides.get(key),
+        );
+        this.dependencies = new Set(result.dependencies);
         // Keep the last good render while the file has a syntax error (mid-edit).
         let icons = result.icons;
         let stale = false;
@@ -139,16 +283,84 @@ export class SvgPreviewPanel implements vscode.Disposable {
         } else if (!result.error) {
             this.lastIcons.set(key, icons);
         }
-        void this.panel.webview.postMessage({
+        return {
             type: "render",
+            scope: "file",
             fileName: path.basename(document.fileName),
             relativePath: vscode.workspace.asRelativePath(document.uri),
             icons,
             error: result.error,
             stale,
             overrides: this.overrides.get(key) ?? {},
-        });
+        };
     }
+
+    private async renderFolder(folder: string): Promise<Record<string, unknown>> {
+        const {files, truncated} = await listIconFiles(folder);
+        const icons: PanelIcon[] = [];
+        let fileCount = 0;
+        const seen = new Set<string>();
+        for (const file of files) {
+            seen.add(file);
+            const text = await this.readText(file);
+            if (text === undefined) continue;
+            const isSvg = /\.svg$/i.test(file);
+            if (!isSvg && !usesMuiSvgIcon(text) && !MAY_HAVE_ICONS.test(text)) continue;
+            const result = this.folderResult(file, text);
+            if (!result.icons.length) continue;
+            fileCount++;
+            const relative = path.relative(folder, file).split(path.sep).join("/");
+            for (const icon of result.icons) {
+                icons.push({
+                    ...icon,
+                    id: `${relative}#${icon.id}`,
+                    // The folder view has no per-icon props: they are edited in the file view.
+                    controls: [],
+                    file: relative,
+                    filePath: file,
+                });
+            }
+        }
+        for (const cached of this.folderCache.keys())
+            if (!seen.has(cached)) this.folderCache.delete(cached);
+        const label = vscode.workspace.asRelativePath(vscode.Uri.file(folder));
+        return {
+            type: "render",
+            scope: "folder",
+            fileName: `${path.basename(folder)}/`,
+            relativePath: `${label} · ${fileCount} file${fileCount === 1 ? "" : "s"}`,
+            icons,
+            error: truncated
+                ? `Only the first ${MAX_FOLDER_FILES} files of this folder were scanned.`
+                : undefined,
+            emptyMessage: "No SVG icons were found in this folder.",
+            overrides: {},
+        };
+    }
+
+    private folderResult(file: string, text: string): ExtractResult {
+        const cached = this.folderCache.get(file);
+        if (cached?.text === text) return cached.result;
+        const result = this.extract(text, file);
+        // Keep the last good render of a file that is being edited (syntax error).
+        if (result.error && !result.icons.length && cached) return cached.result;
+        this.folderCache.set(file, {text, result});
+        return result;
+    }
+
+    private async readText(file: string): Promise<string | undefined> {
+        const open = vscode.workspace.textDocuments.find(
+            (document) => document.uri.scheme === "file" && document.uri.fsPath === file,
+        );
+        if (open) return open.getText();
+        try {
+            return await fs.promises.readFile(file, "utf8");
+        } catch {
+            return undefined;
+        }
+    }
+
+    // ------------------------------------------------------------------ messages
 
     private async onMessage(message: WebviewMessage): Promise<void> {
         switch (message.type) {
@@ -156,12 +368,16 @@ export class SvgPreviewPanel implements vscode.Disposable {
                 this.ready = true;
                 await this.panel.webview.postMessage({
                     type: "init",
-                    defaultSize: this.settings().defaultSize,
+                    defaultSize: this.services.settings().defaultSize,
                 });
                 this.update();
                 return;
             case "reveal":
-                await this.reveal(message.line, message.column);
+                await this.reveal(message.line, message.column, message.file);
+                return;
+            case "setScope":
+                if (message.scope === this.scope) return;
+                this.setTarget({scope: message.scope === "folder" ? "folder" : "file"});
                 return;
             case "setProp": {
                 const document = this.document;
@@ -193,16 +409,23 @@ export class SvgPreviewPanel implements vscode.Disposable {
         }
     }
 
-    private async reveal(line: number, column: number): Promise<void> {
-        if (!this.document) return;
+    private async reveal(line: number, column: number, file?: string): Promise<void> {
+        let target = this.document;
+        if (file) {
+            // Only files the folder view listed can be opened from the webview.
+            if (!this.isInFolder(file)) return;
+            target = await vscode.workspace.openTextDocument(vscode.Uri.file(file));
+        }
+        if (!target) return;
         const position = new vscode.Position(
             Math.max(0, line - 1),
             Math.max(0, column - 1),
         );
+        const uri = target.uri.toString();
         const visible = vscode.window.visibleTextEditors.find(
-            (editor) => editor.document.uri.toString() === this.document?.uri.toString(),
+            (editor) => editor.document.uri.toString() === uri,
         );
-        const editor = await vscode.window.showTextDocument(this.document, {
+        const editor = await vscode.window.showTextDocument(target, {
             viewColumn: visible?.viewColumn ?? vscode.ViewColumn.One,
             preserveFocus: false,
         });
@@ -237,6 +460,10 @@ export class SvgPreviewPanel implements vscode.Disposable {
       <span class="file-path" id="file-path"></span>
     </div>
     <div class="controls">
+      <div class="group segmented" role="group" aria-label="Scope">
+        <button type="button" data-scope="file" title="Icons of the current file">File</button>
+        <button type="button" data-scope="folder" title="Every icon of the current file's folder, side by side">Folder</button>
+      </div>
       <input id="filter" class="filter" type="search" placeholder="Filter icons…" aria-label="Filter icons">
       <label class="group" title="Preview size">
         <span>Size</span>
@@ -266,7 +493,53 @@ export class SvgPreviewPanel implements vscode.Disposable {
 
     dispose(): void {
         if (this.timer) clearTimeout(this.timer);
+        this.folderWatcher?.dispose();
         SvgPreviewPanel.current = undefined;
         for (const disposable of this.disposables.splice(0)) disposable.dispose();
     }
+}
+
+type ExtractOverrides = Record<string, Record<string, unknown>>;
+
+/** Script and SVG files of `folder` (recursive, sorted), skipping tests and build output. */
+async function listIconFiles(
+    folder: string,
+): Promise<{files: string[]; truncated: boolean}> {
+    const files: string[] = [];
+    let truncated = false;
+    const walk = async (dir: string): Promise<void> => {
+        let entries: fs.Dirent[];
+        try {
+            entries = await fs.promises.readdir(dir, {withFileTypes: true});
+        } catch {
+            return;
+        }
+        entries.sort((a, b) => a.name.localeCompare(b.name));
+        const subdirs: string[] = [];
+        for (const entry of entries) {
+            if (entry.name.startsWith(".")) continue;
+            const full = path.join(dir, entry.name);
+            if (entry.isDirectory()) {
+                if (!SKIPPED_DIRS.has(entry.name)) subdirs.push(full);
+            } else if (
+                entry.isFile() &&
+                ICON_FILE.test(entry.name) &&
+                !TEST_FILE.test(entry.name) &&
+                !entry.name.endsWith(".d.ts")
+            ) {
+                if (files.length >= MAX_FOLDER_FILES) {
+                    truncated = true;
+                    return;
+                }
+                files.push(full);
+            }
+        }
+        // Files of a folder come before the ones of its subfolders.
+        for (const subdir of subdirs) {
+            if (truncated) return;
+            await walk(subdir);
+        }
+    };
+    await walk(folder);
+    return {files, truncated};
 }

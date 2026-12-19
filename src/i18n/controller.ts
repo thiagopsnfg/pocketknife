@@ -2,6 +2,7 @@ import * as fs from "node:fs";
 import * as path from "node:path";
 import * as vscode from "vscode";
 import {ModuleResolver} from "../engine/resolve";
+import {workspaceModuleHost} from "../workspaceHost";
 import {I18nCatalog, listLocales, type Translation} from "./catalog";
 import {CallEvaluator, scanDocument, type I18nCall} from "./scan";
 
@@ -213,22 +214,7 @@ export class I18nController implements vscode.Disposable {
     }
 
     private host() {
-        return {
-            readFile: (file: string): string | undefined => {
-                const open = vscode.workspace.textDocuments.find(
-                    (document) =>
-                        document.uri.scheme === "file" && document.uri.fsPath === file,
-                );
-                if (open) return open.getText();
-                try {
-                    return fs.readFileSync(file, "utf8");
-                } catch {
-                    return undefined;
-                }
-            },
-            resolve: (source: string, fromFile: string) =>
-                this.resolver.resolve(source, fromFile),
-        };
+        return workspaceModuleHost(this.resolver);
     }
 
     dispose(): void {

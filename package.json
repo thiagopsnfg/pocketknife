@@ -47,6 +47,12 @@
         "icon": "$(eye)"
       },
       {
+        "title": "Preview All Icons in Folder",
+        "category": "Pocketknife",
+        "command": "pocketknife.svgPreview.openFolder",
+        "icon": "$(library)"
+      },
+      {
         "title": "i18n Preview Options",
         "category": "Pocketknife",
         "command": "pocketknife.i18n.menu",
@@ -68,12 +74,28 @@
         {
           "command": "pocketknife.svgPreview.open",
           "when": "pocketknife.svgPreview.available",
-          "group": "navigation"
+          "group": "navigation@1"
+        },
+        {
+          "command": "pocketknife.svgPreview.openFolder",
+          "when": "pocketknife.svgPreview.available",
+          "group": "navigation@2"
+        }
+      ],
+      "explorer/context": [
+        {
+          "command": "pocketknife.svgPreview.openFolder",
+          "when": "explorerResourceIsFolder",
+          "group": "navigation@90"
         }
       ],
       "commandPalette": [
         {
           "command": "pocketknife.svgPreview.open",
+          "when": "editorIsOpen"
+        },
+        {
+          "command": "pocketknife.svgPreview.openFolder",
           "when": "editorIsOpen"
         }
       ]

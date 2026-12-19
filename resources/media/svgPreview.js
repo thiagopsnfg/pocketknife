@@ -20,6 +20,9 @@
         background: saved.background || "theme",
         color: saved.color || "",
         filter: "",
+        /** "file" or "folder" (every icon of the folder, side by side); set by the extension. */
+        scope: "file",
+        emptyMessage: "",
         icons: [],
         overrides: {},
     };
@@ -99,6 +102,12 @@
                 button.getAttribute("data-bg") === state.background,
             );
         }
+        for (const button of document.querySelectorAll("[data-scope]")) {
+            button.classList.toggle(
+                "active",
+                button.getAttribute("data-scope") === state.scope,
+            );
+        }
         colorInput.value = /^#[0-9a-f]{6}$/i.test(state.color) ? state.color : "#888888";
         colorInput.classList.toggle("unset", !state.color);
     }
@@ -114,6 +123,15 @@
             persist();
             applyToolbar();
             render();
+        });
+    }
+    for (const button of document.querySelectorAll("[data-scope]")) {
+        button.addEventListener("click", () => {
+            const scope = button.getAttribute("data-scope") || "file";
+            if (scope === state.scope) return;
+            state.scope = scope;
+            applyToolbar();
+            vscode.postMessage({type: "setScope", scope});
         });
     }
     colorInput.addEventListener("input", () => {
@@ -142,22 +160,60 @@
         }
     }
 
+    function matchesFilter(icon) {
+        if (!state.filter) return true;
+        return (
+            icon.name.toLowerCase().includes(state.filter) ||
+            Boolean(icon.file?.toLowerCase().includes(state.filter))
+        );
+    }
+
     function render() {
         grid.replaceChildren();
+        const compact = state.scope === "folder";
+        grid.classList.toggle("compact", compact);
         const visible = state.icons
             .map((icon, index) => ({icon, index}))
-            .filter(
-                ({icon}) =>
-                    !state.filter || icon.name.toLowerCase().includes(state.filter),
-            );
+            .filter(({icon}) => matchesFilter(icon));
         filterInput.hidden = state.icons.length < 6;
         empty.hidden = visible.length > 0;
         if (!visible.length) {
             empty.textContent = state.icons.length
                 ? "No icons match the filter."
-                : "No SVG icons were found in this file.";
+                : state.emptyMessage || "No SVG icons were found in this file.";
         }
-        for (const {icon, index} of visible) grid.append(card(icon, index));
+        for (const {icon, index} of visible)
+            grid.append(compact ? tile(icon, index) : card(icon, index));
+    }
+
+    function previewImage(icon, index) {
+        const image = el("img");
+        image.alt = icon.name;
+        image.setAttribute("data-index", String(index));
+        image.src = toDataUri(icon);
+        return image;
+    }
+
+    /** Compact cell of the folder view: the icon and its name; click opens its file. */
+    function tile(icon, index) {
+        const problems = icon.error ? [icon.error] : icon.warnings;
+        const classes = ["tile"];
+        if (icon.error) classes.push("has-error");
+        else if (icon.warnings.length) classes.push("has-warning");
+        const article = el("article", classes.join(" "));
+        article.title = [`${icon.name} — ${icon.file}:${icon.line}`, ...problems].join(
+            "\n",
+        );
+
+        const preview = el("button", `preview bg-${state.background}`);
+        preview.type = "button";
+        preview.setAttribute("aria-label", `${icon.name}, open ${icon.file}`);
+        preview.addEventListener("click", () => reveal(icon));
+        preview.append(
+            icon.svg ? previewImage(icon, index) : el("span", "error-glyph", "!"),
+        );
+        article.append(preview, el("span", "tile-name", icon.name));
+        return article;
     }
 
     function card(icon, index) {
@@ -168,11 +224,7 @@
         preview.title = `Go to line ${icon.line}`;
         preview.addEventListener("click", () => reveal(icon));
         if (icon.svg) {
-            const image = el("img");
-            image.alt = icon.name;
-            image.setAttribute("data-index", String(index));
-            image.src = toDataUri(icon);
-            preview.append(image);
+            preview.append(previewImage(icon, index));
         } else {
             preview.append(el("span", "error-glyph", "!"));
         }
@@ -286,7 +338,12 @@
     }
 
     function reveal(icon) {
-        vscode.postMessage({type: "reveal", line: icon.line, column: icon.column});
+        vscode.postMessage({
+            type: "reveal",
+            line: icon.line,
+            column: icon.column,
+            file: icon.filePath,
+        });
     }
 
     function copy(text, label) {
@@ -305,9 +362,14 @@
         if (message.type !== "render") return;
         state.icons = message.icons || [];
         state.overrides = message.overrides || {};
+        state.scope = message.scope || "file";
+        state.emptyMessage = message.emptyMessage || "";
+        applyToolbar();
         byId("file-name").textContent = message.fileName;
-        byId("file-path").textContent =
-            `${message.relativePath} · ${state.icons.length} icon${state.icons.length === 1 ? "" : "s"}`;
+        const count = `${state.icons.length} icon${state.icons.length === 1 ? "" : "s"}`;
+        byId("file-path").textContent = message.relativePath
+            ? `${message.relativePath} · ${count}`
+            : "";
         if (message.error) {
             banner.hidden = false;
             banner.textContent = message.stale

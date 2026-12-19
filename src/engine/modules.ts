@@ -11,6 +11,12 @@ export interface ModuleHost {
     resolve(source: string, fromFile: string): string | undefined;
 }
 
+/**
+ * Bindings of packages the evaluator emulates (react, MUI...): returns `undefined` when `source`
+ * is not one of them, so the import is loaded from the project files instead.
+ */
+export type PackageBindings = (source: string, imported: string) => unknown;
+
 export interface SourceLocation {
     file: string;
     line: number;
@@ -311,6 +317,7 @@ export class ModuleLoader {
     constructor(
         readonly interpreter: Interpreter,
         private readonly host: ModuleHost,
+        private readonly packages?: PackageBindings,
     ) {}
 
     load(file: string): ModuleRecord | undefined {
@@ -354,6 +361,8 @@ export class ModuleLoader {
     }
 
     importBinding(source: string, imported: string, fromFile: string): unknown {
+        const emulated = this.packages?.(source, imported);
+        if (emulated !== undefined) return emulated;
         const record = this.loadFrom(source, fromFile);
         if (!record) return UNKNOWN;
         if (imported === "*") {

@@ -330,3 +330,41 @@ input[type="color"].unset {
 .action:hover {
     background: var(--vscode-button-secondaryHoverBackground);
 }
+
+/* Folder view: every icon of the folder, side by side. */
+.grid.compact {
+    grid-template-columns: repeat(
+            auto-fill,
+            minmax(max(84px, calc(var(--icon-size) + 28px)), 1fr)
+        );
+    gap: 8px;
+}
+
+.tile {
+    display: flex;
+    flex-direction: column;
+    gap: 4px;
+    min-width: 0;
+}
+
+.tile .preview {
+    min-height: calc(var(--icon-size) + 16px);
+    padding: 8px;
+}
+
+.tile.has-warning .preview {
+    border-color: var(--vscode-editorWarning-foreground, #cca700);
+}
+
+.tile.has-error .preview {
+    border-color: var(--vscode-inputValidation-errorBorder, #be1100);
+}
+
+.tile-name {
+    font-size: 0.85em;
+    text-align: center;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    opacity: 0.85;
+}

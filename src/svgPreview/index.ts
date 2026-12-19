@@ -1,7 +1,14 @@
+import * as path from "node:path";
 import * as vscode from "vscode";
 import {MuiIconResolver} from "./muiResolver";
-import {SvgPreviewPanel, type PreviewSettings} from "./previewPanel";
+import {ModuleResolver} from "../engine/resolve";
+import {workspaceModuleHost} from "../workspaceHost";
 import {isSvgFileName, SCRIPT_LANGUAGES, usesMuiSvgIcon} from "./detect";
+import {
+    SvgPreviewPanel,
+    type PreviewSettings,
+    type PreviewServices,
+} from "./previewPanel";
 
 const CONTEXT_KEY = "pocketknife.svgPreview.available";
 const SECTION = "pocketknife.svgPreview";
@@ -39,8 +46,23 @@ export function isPreviewAvailable(document: vscode.TextDocument | undefined): b
 }
 
 export function registerSvgPreview(context: vscode.ExtensionContext): void {
-    const resolver = new MuiIconResolver();
+    const moduleResolver = new ModuleResolver();
+    const services: PreviewServices = {
+        muiResolver: new MuiIconResolver(),
+        moduleHost: workspaceModuleHost(moduleResolver),
+        settings,
+    };
     let contextTimer: NodeJS.Timeout | undefined;
+
+    /** The document of `uri` (or the active one), if it is open. */
+    const documentFor = (uri?: vscode.Uri) => {
+        const editorDocument = vscode.window.activeTextEditor?.document;
+        return uri && editorDocument?.uri.toString() !== uri.toString()
+            ? vscode.workspace.textDocuments.find(
+                  (item) => item.uri.toString() === uri.toString(),
+              )
+            : editorDocument;
+    };
 
     const updateContext = () => {
         const editor = vscode.window.activeTextEditor;
@@ -55,20 +77,44 @@ export function registerSvgPreview(context: vscode.ExtensionContext): void {
         vscode.commands.registerCommand(
             "pocketknife.svgPreview.open",
             (uri?: vscode.Uri) => {
-                const editorDocument = vscode.window.activeTextEditor?.document;
-                const document =
-                    uri && editorDocument?.uri.toString() !== uri.toString()
-                        ? vscode.workspace.textDocuments.find(
-                              (item) => item.uri.toString() === uri.toString(),
-                          )
-                        : editorDocument;
+                const document = documentFor(uri);
                 if (!document) {
                     void vscode.window.showInformationMessage(
                         "Open a file with SVG icons to preview them.",
                     );
                     return;
                 }
-                SvgPreviewPanel.show(context, document, resolver, settings);
+                SvgPreviewPanel.show(context, {document, scope: "file"}, services);
+            },
+        ),
+        vscode.commands.registerCommand(
+            "pocketknife.svgPreview.openFolder",
+            async (uri?: vscode.Uri) => {
+                // From the explorer: a folder, or a file whose folder is previewed.
+                if (uri?.scheme === "file") {
+                    let isFolder = false;
+                    try {
+                        const stat = await vscode.workspace.fs.stat(uri);
+                        isFolder = (stat.type & vscode.FileType.Directory) !== 0;
+                    } catch {
+                        // Missing path: handled as a file below.
+                    }
+                    const folder = isFolder ? uri.fsPath : path.dirname(uri.fsPath);
+                    SvgPreviewPanel.show(
+                        context,
+                        {document: documentFor(uri), folder, scope: "folder"},
+                        services,
+                    );
+                    return;
+                }
+                const document = documentFor();
+                if (document?.uri.scheme !== "file") {
+                    void vscode.window.showInformationMessage(
+                        "Open a file of an icon folder to preview all of its icons.",
+                    );
+                    return;
+                }
+                SvgPreviewPanel.show(context, {document, scope: "folder"}, services);
             },
         ),
         vscode.window.onDidChangeActiveTextEditor((editor) => {
@@ -77,6 +123,9 @@ export function registerSvgPreview(context: vscode.ExtensionContext): void {
                 SvgPreviewPanel.follow(editor.document);
         }),
         vscode.workspace.onDidChangeTextDocument((event) => {
+            // Path aliases (`@/...`) come from jsconfig/tsconfig.
+            if (/[jt]sconfig\.json$/i.test(event.document.fileName))
+                moduleResolver.clear();
             SvgPreviewPanel.documentChanged(event.document);
             if (event.document !== vscode.window.activeTextEditor?.document) return;
             if (contextTimer) clearTimeout(contextTimer);

@@ -7,6 +7,7 @@ import {
     isPlainObject,
     IconComponent,
 } from "../engine/values";
+import {svgIconPaletteColor} from "./colors";
 
 const SVG_NS = "http://www.w3.org/2000/svg";
 const XLINK_NS = "http://www.w3.org/1999/xlink";
@@ -347,8 +348,10 @@ function svgIconRoot(
             merged.set(name, value);
         children = svgChild.children;
     }
+    // The `color` prop is applied through CSS by MUI, so it wins over `htmlColor`.
     const color =
-        typeof props.htmlColor === "string" ? props.htmlColor : merged.get("color");
+        svgIconPaletteColor(props.color) ??
+        (typeof props.htmlColor === "string" ? props.htmlColor : merged.get("color"));
     return {attrs: [...merged], children, color};
 }
 

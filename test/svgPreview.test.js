@@ -7,6 +7,7 @@ const path = require("node:path");
 const {extractIcons} = require("../dist/svgPreview/extract");
 const {usesMuiSvgIcon} = require("../dist/svgPreview/detect");
 const {MuiIconResolver} = require("../dist/svgPreview/muiResolver");
+const {ModuleResolver} = require("../dist/engine/resolve");
 
 const extract = (code, options = {}) =>
     extractIcons(code, {fileName: "Icon.jsx", ...options});
@@ -188,16 +189,136 @@ test("warns when an icon paints nothing (fill none without stroke), ignoring <de
 test("unresolvable values are omitted with a warning instead of failing", () => {
     const icon = only(`
         import SvgIcon from "@mui/material/SvgIcon";
-        import {useTheme} from "@mui/material/styles";
+        import {useBrand} from "some-design-system";
         export const Dot = () => {
-            const theme = useTheme();
-            return <SvgIcon><circle cx="12" cy="12" r="6" fill={theme.palette.primary.main} /></SvgIcon>;
+            const brand = useBrand();
+            return <SvgIcon><circle cx="12" cy="12" r="6" fill={brand.primary} /></SvgIcon>;
         };
     `);
     assert.match(icon.svg, /<circle cx="12" cy="12" r="6"\/>/);
     assert.deepEqual(icon.warnings, [
         "1 dynamic value could not be resolved and was omitted.",
     ]);
+});
+
+test("useTheme() returns MUI's default theme and SvgIcon palette colors are applied", () => {
+    const icon = only(`
+        import SvgIcon from "@mui/material/SvgIcon";
+        import {useTheme} from "@mui/material/styles";
+        export const Dot = () => {
+            const theme = useTheme();
+            return (
+                <SvgIcon color="error">
+                    <circle cx="12" cy="12" r="6" fill={theme.palette.primary.main} />
+                </SvgIcon>
+            );
+        };
+    `);
+    assert.match(icon.svg, /<circle cx="12" cy="12" r="6" fill="#1976d2"\/>/);
+    assert.equal(icon.color, "#d32f2f");
+    assert.deepEqual(icon.warnings, []);
+});
+
+/** A project on disk with a jsconfig alias and a `useThemeColor` hook (like the dashboard). */
+function themeColorProject() {
+    const root = fs.mkdtempSync(path.join(os.tmpdir(), "pk-theme-color-"));
+    const write = (file, content) => {
+        fs.mkdirSync(path.dirname(path.join(root, file)), {recursive: true});
+        fs.writeFileSync(path.join(root, file), content);
+    };
+    write(
+        "jsconfig.json",
+        `{"compilerOptions": {"baseUrl": ".", "paths": {"@/*": ["./src/app/*"]}}}`,
+    );
+    write(
+        "src/app/assets/icons/hooks/useThemeColor.js",
+        `
+        import {useMemo} from "react";
+        import {useTheme} from "@mui/material/styles";
+        const SVG_ICON_COLORS = ["inherit", "action", "disabled"];
+        const useThemeColor = (color) => {
+            const theme = useTheme();
+            const isThemeColor = useMemo(
+                () => !color || SVG_ICON_COLORS.includes(color) || Boolean(theme.palette[color]),
+                [color, theme],
+            );
+            return useMemo(
+                () => ({
+                    svgIconColor: isThemeColor ? color : undefined,
+                    accentColor: isThemeColor ? "currentColor" : color,
+                }),
+                [isThemeColor, color],
+            );
+        };
+        export default useThemeColor;
+    `,
+    );
+    const file = path.join(root, "src/app/assets/icons/Bank.jsx");
+    const code = `
+        import SvgIcon from "@mui/material/SvgIcon";
+        import useThemeColor from "@/assets/icons/hooks/useThemeColor";
+        const Bank = ({color, sx, ...props}) => {
+            const {svgIconColor, accentColor} = useThemeColor(color);
+            return (
+                <SvgIcon viewBox="0 0 56 56" sx={sx} color={svgIconColor} {...props}>
+                    <path d="M1 1" stroke="currentColor" fill="none" />
+                    <path d="M2 2" stroke={accentColor} fill="none" />
+                </SvgIcon>
+            );
+        };
+        export default Bank;
+    `;
+    const resolver = new ModuleResolver();
+    const moduleHost = {
+        readFile: (target) => {
+            try {
+                return fs.readFileSync(target, "utf8");
+            } catch {
+                return undefined;
+            }
+        },
+        resolve: (source, fromFile) => resolver.resolve(source, fromFile),
+    };
+    return {root, file, code, moduleHost};
+}
+
+test("local imports (jsconfig aliases) are evaluated: dynamic theme colors resolve", () => {
+    const {root, file, code, moduleHost} = themeColorProject();
+    try {
+        const render = (color) =>
+            extractIcons(code, {
+                fileName: file,
+                moduleHost,
+                overrides: color === undefined ? {} : {"SvgIcon:Bank:0": {color}},
+            });
+
+        const plain = render();
+        const [icon] = plain.icons;
+        assert.deepEqual(icon.warnings, []);
+        assert.deepEqual(icon.controls, [
+            {name: "color", type: "color", defaultValue: ""},
+        ]);
+        assert.match(icon.svg, /<path d="M2 2" stroke="currentColor" fill="none"\/>/);
+        assert.deepEqual(plain.dependencies, [
+            path.join(root, "src/app/assets/icons/hooks/useThemeColor.js"),
+        ]);
+
+        // A CSS color is only applied to the accent strokes.
+        const custom = render("#ff0000").icons[0];
+        assert.match(custom.svg, /<path d="M1 1" stroke="currentColor" fill="none"\/>/);
+        assert.match(custom.svg, /<path d="M2 2" stroke="#ff0000" fill="none"\/>/);
+
+        // A palette color goes to SvgIcon (whole icon), as in MUI.
+        const themed = render("primary").icons[0];
+        assert.equal(themed.color, "#1976d2");
+        assert.match(themed.svg, /<path d="M2 2" stroke="currentColor" fill="none"\/>/);
+
+        // Without a module host, local imports stay unknown (previous behavior).
+        const offline = extractIcons(code, {fileName: file}).icons[0];
+        assert.equal(offline.warnings.length, 1);
+    } finally {
+        fs.rmSync(root, {recursive: true, force: true});
+    }
 });
 
 test("finds every icon of a page component, naming JSX attribute slots", () => {

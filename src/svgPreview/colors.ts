@@ -88,3 +88,70 @@ export function muiColorHelpers(): Record<string, Builtin> {
         lighten: wrap("lighten", (color, value) => shift(color, value, true)),
     };
 }
+
+/** MUI's default light palette (`createTheme()`), used where the app theme is not available. */
+export const MUI_DEFAULT_PALETTE = {
+    mode: "light",
+    common: {black: "#000", white: "#fff"},
+    primary: {main: "#1976d2", light: "#42a5f5", dark: "#1565c0", contrastText: "#fff"},
+    secondary: {main: "#9c27b0", light: "#ba68c8", dark: "#7b1fa2", contrastText: "#fff"},
+    error: {main: "#d32f2f", light: "#ef5350", dark: "#c62828", contrastText: "#fff"},
+    warning: {main: "#ed6c02", light: "#ff9800", dark: "#e65100", contrastText: "#fff"},
+    info: {main: "#0288d1", light: "#03a9f4", dark: "#01579b", contrastText: "#fff"},
+    success: {main: "#2e7d32", light: "#4caf50", dark: "#1b5e20", contrastText: "#fff"},
+    grey: {
+        50: "#fafafa",
+        100: "#f5f5f5",
+        200: "#eeeeee",
+        300: "#e0e0e0",
+        400: "#bdbdbd",
+        500: "#9e9e9e",
+        600: "#757575",
+        700: "#616161",
+        800: "#424242",
+        900: "#212121",
+    },
+    text: {
+        primary: "rgba(0, 0, 0, 0.87)",
+        secondary: "rgba(0, 0, 0, 0.6)",
+        disabled: "rgba(0, 0, 0, 0.38)",
+    },
+    divider: "rgba(0, 0, 0, 0.12)",
+    background: {paper: "#fff", default: "#fff"},
+    action: {
+        active: "rgba(0, 0, 0, 0.54)",
+        hover: "rgba(0, 0, 0, 0.04)",
+        selected: "rgba(0, 0, 0, 0.08)",
+        disabled: "rgba(0, 0, 0, 0.26)",
+        disabledBackground: "rgba(0, 0, 0, 0.12)",
+    },
+} as const;
+
+/** CSS color MUI's `SvgIcon` applies for its `color` prop (`primary`, `action`...). */
+export function svgIconPaletteColor(color: unknown): string | undefined {
+    if (typeof color !== "string") return undefined;
+    if (color === "action") return MUI_DEFAULT_PALETTE.action.active;
+    if (color === "disabled") return MUI_DEFAULT_PALETTE.action.disabled;
+    const entry = (MUI_DEFAULT_PALETTE as Record<string, unknown>)[color];
+    if (entry && typeof entry === "object" && "main" in entry)
+        return (entry as {main: string}).main;
+    return undefined;
+}
+
+/** A plain-object copy of MUI's default theme, returned by `useTheme()`. */
+export function muiDefaultTheme(): Record<string, unknown> {
+    const palette = JSON.parse(JSON.stringify(MUI_DEFAULT_PALETTE)) as Record<
+        string,
+        unknown
+    >;
+    return {
+        palette,
+        spacing: new Builtin("spacing", (args) =>
+            args.length && args.every((value) => typeof value === "number")
+                ? (args as number[]).map((value) => `${value * 8}px`).join(" ")
+                : UNKNOWN,
+        ),
+        shape: {borderRadius: 4},
+        typography: {fontFamily: '"Roboto", "Helvetica", "Arial", sans-serif'},
+    };
+}
